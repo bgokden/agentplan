@@ -1,12 +1,13 @@
 use std::{
-    io::{Read, Write},
-    net::{IpAddr, SocketAddr, TcpStream},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use agentplan::{
+    dashboard::{self, Dashboard, Running},
     mcp::Mcp,
     model::{ProjectState, Status},
     server, setup,
@@ -14,6 +15,7 @@ use agentplan::{
 };
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
+use tokio::sync::Notify;
 
 /// A persistent, visual planning workspace for any AI agent.
 #[derive(Parser)]
@@ -32,11 +34,12 @@ enum Cmd {
     Init,
     /// Run the server and open the dashboard
     Start {
-        #[arg(long, default_value_t = 7842)]
-        port: u16,
-        /// Address to listen on. There is no login: anyone who can reach it can edit plans
-        #[arg(long, default_value = "127.0.0.1")]
-        host: IpAddr,
+        /// Port to listen on [default: 7842, or the next free one]
+        #[arg(long)]
+        port: Option<u16>,
+        /// Address to listen on [default: 127.0.0.1]. There is no login: anyone who can reach it can edit plans
+        #[arg(long)]
+        host: Option<IpAddr>,
         /// Also accept requests addressed to this host name (repeatable)
         #[arg(long, value_name = "NAME")]
         allow_host: Vec<String>,
@@ -46,9 +49,23 @@ enum Cmd {
         /// Don't open a browser
         #[arg(long)]
         no_open: bool,
+        /// Return once the server runs, and leave it running
+        #[arg(long)]
+        background: bool,
+        /// Marks the process that --background leaves behind
+        #[arg(long, hide = true)]
+        detached: bool,
     },
+    /// Stop the server
+    Stop,
+    /// Show where the server is running. Exits with code 1 if it isn't
+    Status,
     /// Serve MCP on stdin/stdout, for an agent to launch
-    Mcp,
+    Mcp {
+        /// Don't start the server when an agent first uses AgentPlan
+        #[arg(long, env = "AGENTPLAN_NO_DASHBOARD")]
+        no_dashboard: bool,
+    },
     /// Block until a project needs an agent: a task is ready, or nothing is left to wait for
     Wait {
         project_id: String,
@@ -59,6 +76,9 @@ enum Cmd {
     /// Connect an agent client to AgentPlan
     Setup {
         client: setup::Client,
+        /// Don't start the server when this agent first uses AgentPlan
+        #[arg(long)]
+        no_dashboard: bool,
         /// Show what would change without changing it
         #[arg(long)]
         dry_run: bool,
@@ -100,24 +120,65 @@ fn run() -> Result<()> {
             allow_host,
             delete_after,
             no_open,
+            background,
+            detached,
         } => {
             open(&dir, &db)?;
-            start(
-                &db,
-                SocketAddr::new(host, port),
+            let listen = Listen {
+                port,
+                host,
                 allow_host,
                 delete_after,
-                !no_open,
-            )?;
+            };
+            if let Some(r) = dashboard::find(&db) {
+                if listen.satisfied_by(&r) {
+                    already_running(&r, !no_open);
+                    return Ok(());
+                }
+                if !r.background {
+                    bail!(
+                        "AgentPlan is already running at {} with other options; run `agentplan stop` first",
+                        r.url
+                    );
+                }
+                r.stop()?;
+            }
+            if background {
+                let r = dashboard::launch(&db, &listen.to_args())?;
+                println!(
+                    "AgentPlan is running at {} in the background. To stop it, run `agentplan stop`",
+                    r.url
+                );
+                if !no_open {
+                    open_browser(&r.url);
+                }
+            } else {
+                serve(&db, listen, detached, !no_open)?;
+            }
         }
-        Cmd::Mcp => {
-            let mut wait = vec![std::env::current_exe()?.display().to_string()];
+        Cmd::Stop => match dashboard::find(&db) {
+            Some(r) => {
+                r.stop()?;
+                println!("Stopped the server at {}", r.url);
+            }
+            None => println!("AgentPlan is not running"),
+        },
+        Cmd::Status => match dashboard::find(&db) {
+            Some(r) => println!("AgentPlan is running at {}", r.url),
+            None => {
+                println!("AgentPlan is not running");
+                std::process::exit(1);
+            }
+        },
+        Cmd::Mcp { no_dashboard } => {
+            let mut wait = vec![stable_exe()?.display().to_string()];
             if custom_dir {
                 wait.extend(["--data-dir".into(), dir.display().to_string()]);
             }
             wait.push("wait".into());
             let wait: Vec<String> = wait.iter().map(|a| setup::shell_quote(a)).collect();
-            let mcp = Mcp::new(open(&dir, &db)?, wait.join(" "));
+            let store = open(&dir, &db)?;
+            let mcp = Mcp::new(store, wait.join(" "), Dashboard::new(db, !no_dashboard));
             mcp.serve(std::io::stdin().lock(), std::io::stdout().lock())?;
         }
         Cmd::Wait {
@@ -126,8 +187,12 @@ fn run() -> Result<()> {
         } => {
             wait(open(&dir, &db)?, &project_id, Duration::from_secs(timeout))?;
         }
-        Cmd::Setup { client, dry_run } => {
-            let exe = std::env::current_exe()?;
+        Cmd::Setup {
+            client,
+            no_dashboard,
+            dry_run,
+        } => {
+            let exe = stable_exe()?;
             let mut server = vec![exe
                 .to_str()
                 .context("executable path is not UTF-8")?
@@ -141,7 +206,13 @@ fn run() -> Result<()> {
                 );
             }
             server.push("mcp".into());
+            if no_dashboard {
+                server.push("--no-dashboard".into());
+            }
             setup::run(client, &server, dry_run)?;
+            if !dry_run && !no_dashboard {
+                println!("The dashboard starts by itself when an agent first uses AgentPlan. To open it now, run `agentplan start`.");
+            }
         }
     }
     Ok(())
@@ -206,80 +277,136 @@ fn open(dir: &Path, db: &Path) -> Result<Store> {
     Store::open(db).with_context(|| format!("opening {}", db.display()))
 }
 
-#[tokio::main]
-async fn start(
-    db: &Path,
-    addr: SocketAddr,
-    names: Vec<String>,
+/// How to reach the server. Unset options leave a running server as it is.
+struct Listen {
+    port: Option<u16>,
+    host: Option<IpAddr>,
+    allow_host: Vec<String>,
     delete_after: Option<u32>,
-    browser: bool,
-) -> Result<()> {
-    let shown = if addr.ip().is_loopback() || addr.ip().is_unspecified() {
-        format!("http://localhost:{}", addr.port())
-    } else {
-        format!("http://{addr}")
+}
+
+impl Listen {
+    fn satisfied_by(&self, r: &Running) -> bool {
+        self.port.is_none_or(|p| p == r.addr.port())
+            && self.host.is_none_or(|h| h == r.addr.ip())
+            && self.allow_host.is_empty()
+            && (self.delete_after.is_none() || self.delete_after.map(u64::from) == r.delete_after)
+    }
+
+    fn to_args(&self) -> Vec<String> {
+        let mut args = Vec::new();
+        let mut add = |flag: &str, value: String| args.extend([flag.to_string(), value]);
+        if let Some(p) = self.port {
+            add("--port", p.to_string());
+        }
+        if let Some(h) = self.host {
+            add("--host", h.to_string());
+        }
+        for name in &self.allow_host {
+            add("--allow-host", name.clone());
+        }
+        if let Some(days) = self.delete_after {
+            add("--delete-after", days.to_string());
+        }
+        args
+    }
+}
+
+fn already_running(r: &Running, browser: bool) {
+    println!("AgentPlan is already running at {}", r.url);
+    if browser {
+        open_browser(&r.url);
+    }
+}
+
+enum Bound {
+    New(tokio::net::TcpListener),
+    /// A server for the same database has the port.
+    Taken(Running),
+}
+
+/// Binds the port that was asked for, or else the first free one from the default up.
+async fn bind(db: &Path, host: IpAddr, port: Option<u16>) -> Result<Bound> {
+    let ports = match port {
+        Some(p) => p..=p,
+        None => dashboard::DEFAULT_PORT..=dashboard::DEFAULT_PORT + 9,
     };
-    let listener = match tokio::net::TcpListener::bind(addr).await {
-        Ok(l) => l,
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-            let Some(health) = running_agentplan(addr) else {
-                bail!(
-                    "port {} is used by another program; try --port",
-                    addr.port()
-                );
-            };
-            // Older builds do not say which database they use.
-            if let Some(other) = health["database"].as_str() {
-                if other != server::database_id(db) {
-                    bail!(
-                        "port {} already serves a different AgentPlan database, {other}; try --port",
-                        addr.port()
-                    );
-                }
+    let mut problem = String::new();
+    for p in ports {
+        let addr = SocketAddr::new(host, p);
+        match tokio::net::TcpListener::bind(addr).await {
+            Ok(l) => return Ok(Bound::New(l)),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {}
+            Err(e) => return Err(e).with_context(|| format!("listening on {addr}")),
+        }
+        problem = match dashboard::probe(addr) {
+            Some(r) if r.database.as_deref() == Some(&server::database_id(db)) => {
+                return Ok(Bound::Taken(r))
             }
-            println!("AgentPlan is already running at {shown}");
-            if browser {
-                open_browser(&shown);
-            }
+            Some(r) => format!(
+                "port {p} already serves a different AgentPlan database, {}; try --port",
+                r.database.as_deref().unwrap_or("from an older version")
+            ),
+            None => format!("port {p} is used by another program; try --port"),
+        };
+    }
+    bail!(problem)
+}
+
+#[tokio::main]
+async fn serve(db: &Path, listen: Listen, detached: bool, browser: bool) -> Result<()> {
+    let host = listen.host.unwrap_or(Ipv4Addr::LOCALHOST.into());
+    let listener = match bind(db, host, listen.port).await? {
+        Bound::New(l) => l,
+        Bound::Taken(running) => {
+            already_running(&running, browser);
             return Ok(());
         }
-        Err(e) => return Err(e).with_context(|| format!("listening on {addr}")),
     };
+    let addr = listener.local_addr()?;
+    let stop = Arc::new(Notify::new());
     let app = server::router(
         db,
-        server::Hosts {
-            loopback_only: addr.ip().is_loopback(),
-            names,
+        server::Options {
+            hosts: server::Hosts {
+                loopback_only: addr.ip().is_loopback(),
+                names: listen.allow_host,
+            },
+            delete_after_days: listen.delete_after,
+            background: detached,
+            stop: stop.clone(),
         },
-        delete_after,
     )?;
-    println!("AgentPlan is running at {shown} (Ctrl+C to stop)");
+    dashboard::announce(db, addr);
+    let url = dashboard::url(addr);
+    println!("AgentPlan is running at {url} (Ctrl+C to stop)");
     if !addr.ip().is_loopback() {
         eprintln!("warning: listening on {addr} with no login; anyone who can reach it can read and edit plans");
     }
     if browser {
-        open_browser(&shown);
+        open_browser(&url);
     }
     tokio::select! {
         r = axum::serve(listener, app) => r?,
         _ = tokio::signal::ctrl_c() => {}
+        _ = stop.notified() => {}
     }
     Ok(())
 }
 
-/// The health report of the AgentPlan server at `addr`, if there is one.
-fn running_agentplan(addr: SocketAddr) -> Option<serde_json::Value> {
-    let probe = || -> std::io::Result<String> {
-        let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(1))?;
-        s.set_read_timeout(Some(Duration::from_secs(1)))?;
-        s.write_all(b"GET /api/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
-        let mut out = String::new();
-        s.take(16384).read_to_string(&mut out)?;
-        Ok(out)
+/// The path to register with agent clients. Package managers put each version in
+/// its own directory and link to it from the PATH; only the link survives an upgrade.
+fn stable_exe() -> Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    let Ok(real) = exe.canonicalize() else {
+        return Ok(exe);
     };
-    let reply = probe().ok()?;
-    let health: serde_json::Value = serde_json::from_str(reply.split_once("\r\n\r\n")?.1).ok()?;
-    (health["service"] == "agentplan").then_some(health)
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let linked = std::env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(format!("agentplan{}", std::env::consts::EXE_SUFFIX)))
+        .find(|p| p.canonicalize().is_ok_and(|p| p == real));
+    Ok(linked.unwrap_or(exe))
 }
 
 fn open_browser(url: &str) {

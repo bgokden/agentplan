@@ -6,7 +6,7 @@ use std::io::{BufRead, Write};
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
 
-use crate::{model::*, store::Store};
+use crate::{dashboard::Dashboard, model::*, store::Store};
 
 const PROTOCOLS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -21,6 +21,7 @@ Working: claim_task before starting (it returns the task's instructions and the 
 Only depend on a task if you need its output, so independent tasks can run in parallel. Give each parallel worker its own worker name.
 If a task fails, complete it with outcome \"failed\" and an explanation, then use update_plan to retry it or change the remaining plan.
 If a task will outlast its lease, call claim_task again with the claim_token to extend it.
+If create_project returns a dashboard link, pass it on to the user, who can follow and change the plan there.
 If a reply contains next_step, do what it says before ending your turn.";
 
 pub struct Mcp {
@@ -29,6 +30,7 @@ pub struct Mcp {
     workspace: Option<String>,
     /// Shell command that waits for a project, minus the project ID.
     wait_command: String,
+    dashboard: Dashboard,
 }
 
 #[derive(Deserialize)]
@@ -85,10 +87,11 @@ fn args<T: DeserializeOwned>(v: Value) -> Result<T> {
 }
 
 impl Mcp {
-    pub fn new(store: Store, wait_command: String) -> Self {
+    pub fn new(store: Store, wait_command: String, dashboard: Dashboard) -> Self {
         Self {
             store,
             wait_command,
+            dashboard,
             worker: format!("agent-{}", std::process::id()),
             workspace: std::env::current_dir()
                 .ok()
@@ -175,6 +178,7 @@ impl Mcp {
     }
 
     fn call(&mut self, name: &str, a: Value) -> Option<Result<Value>> {
+        self.dashboard.ensure();
         Some(match name {
             "create_project" => self.create_project(a),
             "create_tasks" => self.create_tasks(a),
@@ -191,7 +195,11 @@ impl Mcp {
         let p = self
             .store
             .create_project(&a.goal, self.workspace.as_deref(), &self.worker)?;
-        Ok(json!({ "project_id": p.id }))
+        let mut out = json!({ "project_id": p.id });
+        if let Some(url) = self.dashboard.url(&p.id) {
+            out["dashboard"] = json!(url);
+        }
+        Ok(out)
     }
 
     fn create_tasks(&mut self, a: Value) -> Result<Value> {
@@ -276,11 +284,17 @@ impl Mcp {
     /// Spelled out in the reply because models overlook it in the server instructions.
     fn add_wait(&self, out: &mut Value, project_id: &str, until: &str) {
         out["wait_command"] = json!(format!("{} {project_id}", self.wait_command));
+        let place = match self.dashboard.url(project_id) {
+            Some(url) => format!("Give the user this link to the dashboard: {url}"),
+            None => {
+                "The dashboard is not running; the user can open it with `agentplan start`".into()
+            }
+        };
         out["next_step"] = json!(format!(
             "The plan is not finished; nothing can start until {until}. Unless you are working on a task yourself, \
              run wait_command now with your shell tool as a background command. It exits when there is work, which \
              resumes you, so the user does not have to. Then tell the user what you are waiting for and end your \
-             turn. If you cannot run background commands, ask the user to tell you when to continue."
+             turn. {place}. If you cannot run background commands, ask the user to tell you when to continue."
         ));
     }
 
@@ -434,7 +448,7 @@ fn tools() -> Value {
     json!([
         {
             "name": "create_project",
-            "description": "Start a persistent plan for an objective. Returns project_id. Check get_ready_tasks first in case one already exists.",
+            "description": "Start a persistent plan for an objective. Returns project_id and, if the dashboard is running, a link to it. Check get_ready_tasks first in case one already exists.",
             "inputSchema": object(&["goal"], json!({"goal": text("The objective, with any constraints every worker should know. Shown to whoever claims a task.")})),
         },
         {
@@ -544,6 +558,7 @@ mod tests {
         let mut m = Mcp::new(
             Store::open(&dir.path().join("t.db")).unwrap(),
             String::new(),
+            Dashboard::new(dir.path().join("t.db"), false),
         );
         let mut call = |name: &str, a: Value| m.call(name, a).unwrap().unwrap();
         let p = call("create_project", json!({"goal":"g"}))["project_id"].clone();
@@ -611,6 +626,7 @@ mod tests {
         let mut m = Mcp::new(
             Store::open(&dir.path().join("t.db")).unwrap(),
             String::new(),
+            Dashboard::new(dir.path().join("t.db"), false),
         );
         let tools = tools();
         let tool = |name: &str| {

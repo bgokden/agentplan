@@ -22,16 +22,13 @@ cargo install --locked agentplan
 
 or download a binary for Linux, macOS or Windows from [Releases](https://github.com/bgokden/agentplan/releases). The macOS binaries are not notarized, so if you download one with a browser, run `xattr -d com.apple.quarantine agentplan` before you start it. Homebrew and cargo don't need this.
 
-Then connect your agent and open the dashboard:
+Then connect your agent:
 
 ```bash
 agentplan setup claude     # or: codex, cursor
-agentplan start            # http://localhost:7842
 ```
 
-Start a new agent session and ask for something with several steps. For any other MCP client, register `agentplan mcp` as a stdio server.
-
-The agent does not need the server to be running. `agentplan start` is only for the dashboard and REST API.
+Start a new agent session and ask for something with several steps. The dashboard starts by itself, and the agent gives you the link, normally http://localhost:7842. For any other MCP client, register `agentplan mcp` as a stdio server.
 
 ## How it works
 
@@ -50,11 +47,37 @@ pending -> ready -> running -> completed
 - **Waiting:** `agentplan wait <project_id>` exits when a task becomes ready or there is nothing left to wait for. An agent that can run it in the background, such as Claude Code, picks up by itself after you approve a task, as long as its session is still open. It gives up after 24 hours with exit code 2; change that with `--timeout <seconds>`. With other agents you may have to say "continue".
 - **Approval gates** hold a task until someone approves it in the dashboard. Editing or retrying an approved task clears the approval, and the dashboard refuses an approval if the task was edited after you opened it.
 
+## The dashboard server
+
+Agents work on the database directly, so they don't need the server. You need it to follow a plan and to approve tasks. The first time an agent uses AgentPlan, it starts the server in the background, for this computer only. The server keeps running after the agent stops, and a newer version of AgentPlan replaces it.
+
+| Command | |
+|---|---|
+| `agentplan start` | Open the dashboard, starting the server in this terminal if it isn't running |
+| `agentplan start --background` | The same, without keeping the terminal |
+| `agentplan status` | Show where it is running |
+| `agentplan stop` | Stop it. The next agent session that uses AgentPlan starts it again |
+
+- **At login:** with Homebrew, `brew services start agentplan` also starts it whenever you log in.
+- **Never by itself:** run `agentplan setup <client> --no-dashboard`, or set `AGENTPLAN_NO_DASHBOARD=1`.
+- **Port:** if 7842 is taken, the server uses the next free port up to 7851. `--port` picks a specific one.
+- **Windows:** run `agentplan stop` and close your agent sessions before upgrading, because Windows doesn't replace programs that are running.
+
+### From another computer
+
+The server has no login, so by default only the computer it runs on can reach it. If your agents run on another machine, forward the port over SSH and open http://localhost:7842 as usual:
+
+```bash
+ssh -L 7842:localhost:7842 <machine>
+```
+
+On a private network that you trust, such as a VPN, you can listen on the machine's address there instead: `agentplan start --background --host <address>`. Everyone who can reach that address can read, change and delete your plans. To open it by name rather than IP address, add `--allow-host <name>`. Never expose it to the internet.
+
 ## MCP tools
 
 | Tool | Purpose |
 |---|---|
-| `create_project(goal)` | Start a plan |
+| `create_project(goal)` | Start a plan, and get a link to it |
 | `create_tasks(project_id, tasks, dependencies?)` | Add tasks; they can refer to each other by key |
 | `get_ready_tasks(project_id?, detail?, task_id?)` | See what can start, or read one task in full; with no arguments, list projects to resume |
 | `claim_task(task_id, worker?, lease_seconds?, claim_token?)` | Take a task, or extend a claim. Very long upstream results are shortened and marked |
@@ -78,6 +101,7 @@ A few errors that come before a request is handled, such as 413 for a body over 
 | Method and path | Body |
 |---|---|
 | `GET /api/health` | |
+| `POST /api/shutdown` | |
 | `GET /api/projects` | |
 | `POST /api/projects` | `goal`, `workspace?`, `actor?` |
 | `GET /api/projects/{id}` | |
@@ -126,7 +150,7 @@ curl http://localhost:7842/api/projects/<project_id>/changes \
 
 Everything is stored in `~/.agentplan`, readable only by you. To back it up, stop AgentPlan and your agent sessions, then copy the whole folder. **Delete project** in the dashboard permanently removes a project with its tasks, results and history; agents have no tool for this. To clean up automatically, run `agentplan start --delete-after 30` (or set `AGENTPLAN_DELETE_AFTER=30`): while the server runs, it deletes projects that nobody has changed for 30 days, finished or not, unless a task is running. This is off by default. To keep the data elsewhere, pass the same `--data-dir` (or `AGENTPLAN_HOME`) to `setup`, `start` and `wait`; with a different one, the dashboard does not show your agent's plans.
 
-The server listens on localhost only and refuses requests from other websites. It has no login, so think before using `--host`: anyone who can reach the port can read and edit plans. To reach it by name rather than IP address, add `--allow-host <name>`. For the same reason, approval gates guide cooperative agents but do not restrain a hostile one, which could call the REST API itself.
+The server listens on localhost only and refuses requests from other websites. It has no login; see [From another computer](#from-another-computer). For the same reason, approval gates guide cooperative agents but do not restrain a hostile one, which could call the REST API itself.
 
 ## Development
 

@@ -44,6 +44,13 @@ $intel_linux
     bin.install "agentplan"
   end
 
+  service do
+    run [opt_bin/"agentplan", "start", "--no-open"]
+    keep_alive successful_exit: false
+    log_path var/"log/agentplan.log"
+    error_log_path var/"log/agentplan.log"
+  end
+
   test do
     assert_match version.to_s, shell_output("#{bin}/agentplan --version")
   end

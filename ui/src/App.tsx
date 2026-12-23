@@ -151,7 +151,7 @@ export function App() {
           <p className="expiry">Projects are deleted after {expiry === 1 ? 'a day' : `${expiry} days`} without changes.</p>
         )}
         <p className="connection" data-on={connected}>
-          {connected ? 'Live' : 'Disconnected, retrying…'}
+          {connected ? 'Live' : 'Disconnected, retrying… If the server has stopped, run “agentplan start”.'}
         </p>
       </nav>
 

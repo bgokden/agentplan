@@ -22,11 +22,16 @@ use axum::{
 use rust_embed::RustEmbed;
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
-use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::sync::{
+    broadcast::{self, error::RecvError},
+    Notify,
+};
 
 use crate::{model::*, store::Store};
 
 const POLL: Duration = Duration::from_millis(150);
+/// While no dashboard is open, so that a server left running costs next to nothing.
+const IDLE_POLL: Duration = Duration::from_secs(1);
 const CLEANUP: Duration = Duration::from_secs(60 * 60);
 
 #[derive(RustEmbed)]
@@ -43,6 +48,17 @@ struct App {
     hosts: Arc<Hosts>,
     delete_after_days: Option<u32>,
     database: Arc<str>,
+    background: bool,
+    stop: Arc<Notify>,
+}
+
+pub struct Options {
+    pub hosts: Hosts,
+    pub delete_after_days: Option<u32>,
+    /// Reported so that a newer version knows it may replace this server.
+    pub background: bool,
+    /// Notified when the server should stop.
+    pub stop: Arc<Notify>,
 }
 
 /// Which Host headers to accept. A hostile site can point its own domain at
@@ -138,7 +154,8 @@ pub fn database_id(db: &Path) -> String {
 
 /// Builds the router and starts the task that feeds live events. Agents write
 /// from other processes, so new events are found by polling the event log.
-pub fn router(db: &Path, hosts: Hosts, delete_after_days: Option<u32>) -> Result<Router> {
+pub fn router(db: &Path, options: Options) -> Result<Router> {
+    let delete_after_days = options.delete_after_days;
     let store = Store::open(db)?;
     let mut tail = Store::open(db)?;
     let mut last = tail.last_event_id()?;
@@ -147,7 +164,8 @@ pub fn router(db: &Path, hosts: Hosts, delete_after_days: Option<u32>) -> Result
     std::thread::spawn(move || {
         let mut cleaned: Option<Instant> = None;
         loop {
-            std::thread::sleep(POLL);
+            let watched = tx.receiver_count() > 0;
+            std::thread::sleep(if watched { POLL } else { IDLE_POLL });
             // Errors here are transient (e.g. a busy database); try again next time.
             let _ = tail.sweep();
             if let Some(days) = delete_after_days {
@@ -172,12 +190,15 @@ pub fn router(db: &Path, hosts: Hosts, delete_after_days: Option<u32>) -> Result
         store: Arc::new(Mutex::new(store)),
         reader: Arc::new(Mutex::new(Store::open(db)?)),
         live,
-        hosts: Arc::new(hosts),
+        hosts: Arc::new(options.hosts),
         delete_after_days,
         database: database_id(db).into(),
+        background: options.background,
+        stop: options.stop,
     };
     Ok(Router::new()
         .route("/api/health", get(health))
+        .route("/api/shutdown", post(shutdown))
         .route("/api/projects", get(list_projects).post(create_project))
         .route("/api/projects/{id}", get(get_plan).delete(delete_project))
         .route("/api/projects/{id}/ready", get(get_ready))
@@ -225,8 +246,18 @@ async fn guard(State(app): State<App>, req: Request, next: Next) -> Response {
 async fn health(State(app): State<App>) -> Json<Value> {
     Json(
         json!({ "service": "agentplan", "version": env!("CARGO_PKG_VERSION"),
-                 "delete_after_days": app.delete_after_days, "database": &*app.database }),
+                 "delete_after_days": app.delete_after_days, "database": &*app.database,
+                 "background": app.background }),
     )
+}
+
+async fn shutdown(State(app): State<App>) -> Json<Value> {
+    tokio::spawn(async move {
+        // Leaves time to send the reply.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        app.stop.notify_one();
+    });
+    Json(json!({ "stopping": true }))
 }
 
 async fn list_projects(State(app): State<App>) -> Reply {
@@ -463,6 +494,18 @@ mod tests {
         )
     }
 
+    fn router(db: &Path, hosts: Hosts, delete_after_days: Option<u32>) -> Result<Router> {
+        super::router(
+            db,
+            Options {
+                hosts,
+                delete_after_days,
+                background: false,
+                stop: Default::default(),
+            },
+        )
+    }
+
     fn hosts(loopback_only: bool) -> Hosts {
         Hosts {
             loopback_only,
@@ -611,6 +654,7 @@ mod tests {
             for (method, path, upgrade) in [
                 ("POST", "/api/projects", None),
                 ("DELETE", "/api/projects/p", None),
+                ("POST", "/api/shutdown", None),
                 ("GET", "/api/live", Some(("upgrade", "websocket"))),
             ] {
                 let mut headers = vec![("origin", origin)];
@@ -659,7 +703,7 @@ mod tests {
             age(&recent, 2);
             let _router = router(&db, hosts(true), days).unwrap();
             let deadline =
-                Instant::now() + Duration::from_secs(if days.is_some() { 10 } else { 1 });
+                Instant::now() + Duration::from_secs(if days.is_some() { 10 } else { 2 });
             while s.plan(&old).is_ok() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(20));
             }

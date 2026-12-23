@@ -16,8 +16,13 @@ struct Client {
 
 impl Client {
     fn start(dir: &Path) -> Self {
+        Self::start_with(dir, &["--no-dashboard"])
+    }
+
+    fn start_with(dir: &Path, options: &[&str]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_agentplan"))
             .args(["--data-dir", dir.to_str().unwrap(), "mcp"])
+            .args(options)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -234,34 +239,129 @@ fn wait_returns_once_a_human_approves() {
         .contains(&format!("{p}.b: B")));
 }
 
+/// A data directory whose server, if any, is stopped at the end.
+struct Data(tempfile::TempDir);
+
+impl Data {
+    fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+
+    /// Exit code and output. Reads until the output closes, so this hangs if a
+    /// background server holds on to it, just as an agent's shell tool would.
+    fn run(&self, args: &[&str]) -> (i32, String) {
+        let out = Command::new(env!("CARGO_BIN_EXE_agentplan"))
+            .arg("--data-dir")
+            .arg(self.0.path())
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        let text = String::from_utf8(text).unwrap();
+        (out.status.code().unwrap(), text)
+    }
+}
+
+impl Drop for Data {
+    fn drop(&mut self) {
+        self.run(&["stop"]);
+    }
+}
+
+fn free_port() -> String {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    l.local_addr().unwrap().port().to_string()
+}
+
 #[test]
-fn start_refuses_a_port_that_serves_other_data() {
-    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-        .to_string();
-    let start = |i: usize| {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_agentplan"));
-        c.arg("--data-dir").arg(dirs[i].path());
-        c.args(["start", "--no-open", "--port", &port])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        c
-    };
-    let mut server = start(0).spawn().unwrap();
-    let mut line = String::new();
-    BufReader::new(server.stdout.take().unwrap())
-        .read_line(&mut line)
+fn the_server_can_run_in_the_background() {
+    let data = Data::new();
+    assert_eq!(data.run(&["status"]).0, 1);
+    let port = free_port();
+    let start = ["start", "--background", "--no-open", "--port", &port];
+    let url = format!("http://localhost:{port}");
+    let (code, out) = data.run(&start);
+    assert!(code == 0 && out.contains(&url), "{out}");
+    let (code, out) = data.run(&["status"]);
+    assert!(code == 0 && out.contains(&url), "{out}");
+    // Neither the same options nor none at all are a reason to replace it.
+    for again in [&start[..], &["start", "--no-open"]] {
+        let (code, out) = data.run(again);
+        assert!(code == 0 && out.contains("already running"), "{out}");
+    }
+    // Other options are.
+    let other = free_port();
+    let (code, out) = data.run(&["start", "--background", "--no-open", "--port", &other]);
+    assert!(code == 0 && out.contains(&other), "{out}");
+    assert!(std::net::TcpStream::connect(format!("127.0.0.1:{port}")).is_err());
+    let (code, out) = data.run(&["stop"]);
+    assert!(code == 0 && out.contains("Stopped"), "{out}");
+    assert_eq!(data.run(&["status"]).0, 1);
+}
+
+#[test]
+fn a_port_that_serves_other_data_is_refused() {
+    let (one, two) = (Data::new(), Data::new());
+    let port = free_port();
+    let start = ["start", "--background", "--no-open", "--port", &port];
+    assert_eq!(one.run(&start).0, 0);
+    let (code, out) = two.run(&start);
+    assert_ne!(code, 0);
+    assert!(out.contains("different AgentPlan database"), "{out}");
+    assert_eq!(two.run(&["status"]).0, 1);
+}
+
+#[test]
+fn using_agentplan_brings_up_the_dashboard() {
+    let data = Data::new();
+    let mut agent = Client::start_with(data.0.path(), &[]);
+    // Connecting is not using: clients start every MCP server they know.
+    assert_eq!(data.run(&["status"]).0, 1);
+    let made = agent.call("create_project", json!({"goal":"g"})).unwrap();
+    let id = made["project_id"].as_str().unwrap().to_string();
+    let link = made["dashboard"].as_str().unwrap().to_string();
+    assert!(link.ends_with(&format!("/#{id}")), "{link}");
+    let tasks = json!([{"title":"T","requires_approval":true}]);
+    agent
+        .call("create_tasks", json!({"project_id":id,"tasks":tasks}))
         .unwrap();
-    let same = start(0).output().unwrap();
-    let other = start(1).output().unwrap();
-    server.kill().unwrap();
-    server.wait().unwrap();
-    assert!(line.contains("is running"), "{line}");
-    assert!(same.status.success());
-    assert!(!other.status.success());
-    assert!(String::from_utf8_lossy(&other.stderr).contains("different AgentPlan database"));
+    let listed = agent
+        .call("get_ready_tasks", json!({"project_id":id}))
+        .unwrap();
+    assert!(listed["next_step"].as_str().unwrap().contains(&link));
+    drop(agent);
+    let (code, out) = data.run(&["status"]);
+    assert!(code == 0, "must outlive the agent: {out}");
+
+    // Once stopped, it stays stopped for agents that already use AgentPlan.
+    let mut agent = Client::start_with(data.0.path(), &[]);
+    agent.call("get_ready_tasks", json!({})).unwrap();
+    data.run(&["stop"]);
+    let listed = agent
+        .call("get_ready_tasks", json!({"project_id":id}))
+        .unwrap();
+    assert!(listed["next_step"]
+        .as_str()
+        .unwrap()
+        .contains("agentplan start"));
+    assert_eq!(data.run(&["status"]).0, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_registers_the_link_that_survives_upgrades() {
+    let dir = tempfile::tempdir().unwrap();
+    let link = dir.path().join("agentplan");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_agentplan"), &link).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_agentplan"))
+        .args(["setup", "claude", "--dry-run", "--no-dashboard"])
+        .env("PATH", dir.path())
+        .output()
+        .unwrap();
+    let out = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        out.contains(&format!("-- {} mcp --no-dashboard", link.display())),
+        "{out}"
+    );
 }
