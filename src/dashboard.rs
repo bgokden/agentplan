@@ -112,6 +112,27 @@ impl Running {
     }
 }
 
+/// Windows passes every inheritable handle on to child processes, including the
+/// pipes this process was given as its input and output. A server left running
+/// would hold them open, and whoever reads them would wait for it to stop.
+#[cfg(windows)]
+fn keep_own_output() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+    for handle in [
+        std::io::stdin().as_raw_handle(),
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ] {
+        // SAFETY: only changes a flag, and fails cleanly on a missing handle.
+        unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+    }
+}
+
+/// Elsewhere, children only get what they are given.
+#[cfg(not(windows))]
+fn keep_own_output() {}
+
 /// Starts a server that outlives this process, and waits until it answers.
 pub fn launch(db: &Path, args: &[String]) -> Result<Running> {
     let dir = db.parent().context("the database has no directory")?;
@@ -129,6 +150,7 @@ pub fn launch(db: &Path, args: &[String]) -> Result<Running> {
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
+    keep_own_output();
     // Out of reach of Ctrl+C and of signals to the caller's group.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
@@ -189,6 +211,7 @@ impl Dashboard {
         let (Ok(exe), Some(dir)) = (std::env::current_exe(), self.db.parent()) else {
             return;
         };
+        keep_own_output();
         let _ = Command::new(exe)
             .arg("--data-dir")
             .arg(dir)

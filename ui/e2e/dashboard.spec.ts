@@ -19,6 +19,7 @@ const change = (request: APIRequestContext, id: string, ...changes: object[]) =>
   post(request, `/api/projects/${id}/changes`, { changes })
 
 const node = (page: Page, name: string) => page.locator('.graph').getByLabel(name, { exact: true })
+const entry = (page: Page, project: string) => page.getByRole('navigation').locator(`a[href="#${project}"]`)
 const panel = (page: Page) => page.locator('aside')
 
 // Any uncaught error in the page fails the test.
@@ -116,20 +117,29 @@ test('deleting a project asks first', async ({ page, request }) => {
   expect((await request.get(`/api/projects/${id}`)).status()).toBe(200)
   await open.click()
   await dialog.getByRole('button', { name: 'Delete project' }).click()
-  await expect(page.getByRole('navigation').getByText('Delete me')).toHaveCount(0)
+  await expect(entry(page, id)).toHaveCount(0)
   expect((await request.get(`/api/projects/${id}`)).status()).toBe(404)
 })
 
 test('activity elsewhere does not reload the open plan', async ({ page, request }) => {
   const [open, other] = [await plan(request, 'Open', [{ key: 'a', title: 'Mine' }]), await plan(request, 'Elsewhere')]
   await page.goto(`/#${open}`)
-  await expect(node(page, 'Mine, ready')).toBeVisible()
-  await page.waitForLoadState('networkidle')
-  const requests: string[] = []
-  page.on('request', (r) => requests.push(new URL(r.url()).pathname))
+  let loads = 0
+  let latest = 0
+  page.on('request', (r) => {
+    if (new URL(r.url()).pathname !== `/api/projects/${open}`) return
+    loads++
+    latest = Date.now()
+  })
+  // The events from creating the plan may only arrive now. A later one shows
+  // that they have, and then the page has to finish loading.
+  await change(request, open, { op: 'update_task', task_id: 'a', title: 'Mine now' })
+  await expect(node(page, 'Mine now, ready')).toBeVisible()
+  await expect.poll(() => Date.now() - latest).toBeGreaterThan(500)
+  loads = 0
   await post(request, `/api/projects/${other}/tasks`, { tasks: [{ key: 'x', title: 'X' }] })
-  await expect(page.getByRole('navigation').locator('a', { hasText: 'Elsewhere' })).toContainText('0/1')
-  expect(requests).not.toContain(`/api/projects/${open}`)
+  await expect(entry(page, other)).toContainText('0/1')
+  expect(loads).toBe(0)
   await change(request, open, { op: 'update_task', task_id: 'a', title: 'Mine too' })
   await expect(node(page, 'Mine too, ready')).toBeVisible()
 })
