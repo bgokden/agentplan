@@ -20,7 +20,7 @@ or with [Rust](https://rustup.rs) 1.91 or later:
 cargo install --locked agentplan
 ```
 
-or download a binary for Linux, macOS or Windows from [Releases](https://github.com/bgokden/agentplan/releases). The macOS binaries are not notarized, so if you download one with a browser, run `xattr -d com.apple.quarantine agentplan` before you start it. Homebrew and cargo don't need this.
+or download a binary for Linux, macOS or Windows from [Releases](https://github.com/bgokden/agentplan/releases). The macOS binaries are not notarized, so if you download one with a browser, run `xattr -d com.apple.quarantine agentplan` before you start it. Homebrew and cargo don't need this. The Linux binaries need glibc 2.35 or later, as in Ubuntu 22.04.
 
 Then connect your agent:
 
