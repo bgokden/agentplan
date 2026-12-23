@@ -32,3 +32,5 @@ jobs:
       - if: runner.os == 'Linux'
         run: npm test
         working-directory: ui
+      - if: runner.os == 'Linux'
+        run: tests/remote.sh target/debug/agentplan
