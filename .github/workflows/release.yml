@@ -83,3 +83,41 @@ jobs:
           gh release create "$GITHUB_REF_NAME" out/* --verify-tag --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
+  crates-io:
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Only version tags may use this environment, and crates.io only trusts
+    # this workflow in it. There is no token to store.
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check whether there is something to publish
+        id: check
+        run: |
+          status() { curl -s -o /dev/null -w '%{http_code}' -A agentplan-release "https://crates.io/api/v1/crates/agentplan$1"; }
+          version=$(status "/${GITHUB_REF_NAME#v}") crate=$(status "")
+          case "$crate $version" in
+            "200 404") echo "publish=true" >> "$GITHUB_OUTPUT" ;;
+            "200 200") echo "::notice::This version is already on crates.io" ;;
+            "404 404") echo "::notice::crates.io needs the first version to be published by hand" ;;
+            *) echo "::error::Unexpected reply from crates.io: $crate $version"; exit 1 ;;
+          esac
+      - if: steps.check.outputs.publish
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - if: steps.check.outputs.publish
+        run: npm ci && npm run build
+        working-directory: ui
+      - if: steps.check.outputs.publish
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - if: steps.check.outputs.publish
+        # The dashboard that was just built is not in git, which cargo calls dirty.
+        run: cargo publish --locked --allow-dirty
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
