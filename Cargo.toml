@@ -1,0 +1,35 @@
+[package]
+name = "agentplan"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91"
+description = "A persistent, visual planning workspace for any AI agent"
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/bgokden/agentplan"
+keywords = ["agents", "mcp", "planning", "dag", "llm"]
+categories = ["command-line-utilities", "development-tools"]
+include = ["/src/**", "/ui/dist/**", "/build.rs", "/README.md", "/LICENSE-*", "/Cargo.lock"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[dependencies]
+anyhow = "1.0.105"
+axum = { version = "0.8.9", features = ["ws"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
+petgraph = "0.8.3"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+rust-embed = { version = "8.14.0", features = ["mime-guess"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.24"
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
+uuid = { version = "1.30.0", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tower = { version = "0.5.3", features = ["util"] }
+tungstenite = "0.29.0"

@@ -1,0 +1,9 @@
+/target
+/ui/node_modules
+/ui/dist
+/ui/test-results
+/.claude
+.DS_Store
+*.db
+*.db-shm
+*.db-wal
