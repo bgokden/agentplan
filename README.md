@@ -28,6 +28,8 @@ Then connect your agent:
 agentplan setup claude     # or: codex, cursor
 ```
 
+Claude Code and Codex can also use the [plugin](plugins/agentplan/README.md) instead of `setup`.
+
 Start a new agent session and ask for something with several steps. The dashboard starts by itself, and the agent gives you the link, normally http://localhost:7842. For any other MCP client, register `agentplan mcp` as a stdio server.
 
 AgentPlan's name in the [MCP Registry](https://registry.modelcontextprotocol.io) is `mcp-name: io.github.bgokden/agentplan`
