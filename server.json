@@ -1,0 +1,21 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.bgokden/agentplan",
+  "title": "AgentPlan",
+  "description": "A persistent, visual planning workspace for any AI agent",
+  "version": "0.1.1",
+  "websiteUrl": "https://github.com/bgokden/agentplan#get-started",
+  "repository": {
+    "url": "https://github.com/bgokden/agentplan",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "cargo",
+      "identifier": "agentplan",
+      "version": "0.1.1",
+      "transport": { "type": "stdio" },
+      "packageArguments": [{ "type": "positional", "value": "mcp" }]
+    }
+  ]
+}
