@@ -1,0 +1,16 @@
+{
+  "name": "agentplan",
+  "owner": {
+    "name": "Berk Gokden"
+  },
+  "metadata": {
+    "description": "The AgentPlan plugin"
+  },
+  "plugins": [
+    {
+      "name": "agentplan",
+      "source": "./plugins/agentplan",
+      "description": "Plan multi-step work as a graph of tasks that survives context resets, and follow or approve it in a local dashboard"
+    }
+  ]
+}

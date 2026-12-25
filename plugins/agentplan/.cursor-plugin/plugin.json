@@ -1,0 +1,20 @@
+{
+  "name": "agentplan",
+  "version": "1.0.0",
+  "description": "Plan multi-step work as a graph of tasks that survives context resets, and follow or approve it in a local dashboard",
+  "author": {
+    "name": "Berk Gokden"
+  },
+  "homepage": "https://github.com/bgokden/agentplan",
+  "repository": "https://github.com/bgokden/agentplan",
+  "license": "MIT OR Apache-2.0",
+  "keywords": [
+    "planning",
+    "tasks",
+    "mcp",
+    "agents",
+    "dashboard"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json"
+}
