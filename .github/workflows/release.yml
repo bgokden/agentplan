@@ -28,9 +28,11 @@ jobs:
       TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Check that the tag matches Cargo.toml
+      - name: Check that the tag matches Cargo.toml and server.json
         if: github.event_name == 'push'
-        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" <(tr -d '\r' < Cargo.toml)
+        run: |
+          grep -qx "version = \"${GITHUB_REF_NAME#v}\"" <(tr -d '\r' < Cargo.toml)
+          jq -e --arg v "${GITHUB_REF_NAME#v}" '[.version, .packages[].version] | all(. == $v)' server.json
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
@@ -121,3 +123,33 @@ jobs:
         run: cargo publish --locked --allow-dirty
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+  mcp-registry:
+    needs: crates-io
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The registry accepts this repository's GitHub identity for io.github.bgokden/*.
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PUBLISHER: https://github.com/modelcontextprotocol/registry/releases/download/v1.8.42/mcp-publisher_linux_amd64.tar.gz
+      PUBLISHER_SHA256: f4d61a0bff64fb829bb9be5baaa09e9d1fa3f63ada3f25d2017ce3a4109ba694
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Get the publisher
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/publisher.tar.gz" "$PUBLISHER"
+          echo "$PUBLISHER_SHA256  $RUNNER_TEMP/publisher.tar.gz" | sha256sum -c
+          tar xzf "$RUNNER_TEMP/publisher.tar.gz" -C "$RUNNER_TEMP" mcp-publisher
+      # The registry looks for its name for AgentPlan in the README there.
+      - name: Wait for the README on crates.io
+        run: |
+          name=$(jq -r .name server.json)
+          for _ in $(seq 40); do
+            if curl -fsSL -A agentplan-release "https://static.crates.io/readmes/agentplan/agentplan-${GITHUB_REF_NAME#v}.html" | grep -F "mcp-name: $name"; then exit 0; fi
+            sleep 15
+          done
+          exit 1
+      - run: |
+          "$RUNNER_TEMP/mcp-publisher" login github-oidc
+          "$RUNNER_TEMP/mcp-publisher" publish

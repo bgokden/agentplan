@@ -30,6 +30,8 @@ agentplan setup claude     # or: codex, cursor
 
 Start a new agent session and ask for something with several steps. The dashboard starts by itself, and the agent gives you the link, normally http://localhost:7842. For any other MCP client, register `agentplan mcp` as a stdio server.
 
+AgentPlan's name in the [MCP Registry](https://registry.modelcontextprotocol.io) is `mcp-name: io.github.bgokden/agentplan`
+
 ## How it works
 
 ```text
@@ -172,7 +174,7 @@ cd ui && npm run dev       # hot reload, proxied to port 7843
 
 Release builds embed `ui/dist`, so run `npm run build` before `cargo build --release`.
 
-Pushing a tag such as `v0.1.0` that matches the version in `Cargo.toml` runs the tests, builds binaries for Linux, macOS and Windows, creates a GitHub release with checksums and a Homebrew formula to copy into a tap, and publishes to crates.io through [trusted publishing](https://crates.io/docs/trusted-publishing). To check that a download was built by that workflow, run `gh attestation verify <file> --repo bgokden/agentplan`.
+Pushing a tag such as `v0.1.0` that matches the version in `Cargo.toml` and `server.json` runs the tests, builds binaries for Linux, macOS and Windows, creates a GitHub release with checksums and a Homebrew formula to copy into a tap, publishes to crates.io through [trusted publishing](https://crates.io/docs/trusted-publishing) once the `release` environment is approved, and then updates the listing in the MCP Registry. To check that a download was built by that workflow, run `gh attestation verify <file> --repo bgokden/agentplan`.
 
 No performance claims are made here; see section 9 of the [design](agentplan_design.md) for how they should be measured.
 
