@@ -63,7 +63,7 @@ enum Cmd {
     /// Serve MCP on stdin/stdout, for an agent to launch
     Mcp {
         /// Don't start the server when an agent first uses AgentPlan
-        #[arg(long, env = "AGENTPLAN_NO_DASHBOARD")]
+        #[arg(long, env = "AGENTPLAN_NO_DASHBOARD", value_parser = clap::builder::FalseyValueParser::new())]
         no_dashboard: bool,
     },
     /// Block until a project needs an agent: a task is ready, or nothing is left to wait for

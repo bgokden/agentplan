@@ -63,7 +63,7 @@ Agents work on the database directly, so they don't need the server. You need it
 | `agentplan stop` | Stop it. The next agent session that uses AgentPlan starts it again |
 
 - **At login:** with Homebrew, `brew services start agentplan` also starts it whenever you log in.
-- **Never by itself:** run `agentplan setup <client> --no-dashboard`, or set `AGENTPLAN_NO_DASHBOARD=1`.
+- **Never by itself:** run `agentplan setup <client> --no-dashboard`, or set `AGENTPLAN_NO_DASHBOARD=true`.
 - **Port:** if 7842 is taken, the server uses the next free port up to 7851. `--port` picks a specific one.
 - **Windows:** run `agentplan stop` and close your agent sessions before upgrading, because Windows doesn't replace programs that are running.
 
