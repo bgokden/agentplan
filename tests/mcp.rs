@@ -365,3 +365,20 @@ fn setup_registers_the_link_that_survives_upgrades() {
         "{out}"
     );
 }
+
+#[test]
+fn the_dashboard_can_be_turned_off_with_a_variable() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |value: &str| {
+        Command::new(env!("CARGO_BIN_EXE_agentplan"))
+            .args(["--data-dir", dir.path().to_str().unwrap(), "mcp"])
+            .env("AGENTPLAN_NO_DASHBOARD", value)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    for value in ["1", "true", "0", "false", ""] {
+        let out = run(value);
+        assert!(out.status.success(), "{value:?}: {out:?}");
+    }
+}

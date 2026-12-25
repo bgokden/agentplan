@@ -26,7 +26,7 @@ codex plugin add agentplan@agentplan
 ## What it runs
 
 - The MCP server `agentplan mcp`, from the program you installed.
-- The first time an agent uses it, AgentPlan starts a dashboard server in the background, which only this computer can reach. It keeps running after the session; `agentplan stop` stops it. Set `AGENTPLAN_NO_DASHBOARD=1` to prevent it.
+- The first time an agent uses it, AgentPlan starts a dashboard server in the background, which only this computer can reach. It keeps running after the session; `agentplan stop` stops it. Set `AGENTPLAN_NO_DASHBOARD=true` to prevent it.
 - A skill that tells the agent when and how to use the plan.
 
 Plans are stored in `~/.agentplan` on your computer. AgentPlan sends nothing to other services and has no account or telemetry. Your agent sees the plan's contents, as it does the rest of your conversation.
