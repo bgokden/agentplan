@@ -1,6 +1,6 @@
 {
   "name": "agentplan",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Plan multi-step work as a graph of tasks that survives context resets, and follow or approve it in a local dashboard",
   "author": {
     "name": "Berk Gokden",
@@ -25,6 +25,8 @@
     "developerName": "Berk Gokden",
     "category": "Productivity",
     "websiteURL": "https://github.com/bgokden/agentplan",
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/icon.png",
     "capabilities": [
       "Read",
       "Write"
