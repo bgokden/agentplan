@@ -35,4 +35,4 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation"] }
 [dev-dependencies]
 tempfile = "3.27.0"
 tower = { version = "0.5.3", features = ["util"] }
-tungstenite = "0.29.0"
+tungstenite = "0.30.0"
